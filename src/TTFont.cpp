@@ -2778,52 +2778,50 @@ uint32_t PackGlit(sfnt_FileDataEntry *fileGlit, int32_t glitEntries, sfnt_MemDat
 } // PackGlit
 
 bool BuildOffsetTables(unsigned char *sfnt, uint32_t sfntSize, sfnt_OffsetTable *offsetTable, sfnt_OffsetTable *tmpOffsetTable, int32_t numVariableTables, TableAvailability avail[], StripCommand strip, int32_t *headerSize) {
-	int32_t i,j,j2,maxPowerOf2,headIdx,glyfIdx,locaIdx,hheaIdx,hmtxIdx,tag;
+	int32_t i,j,maxPowerOf2,headIdx,glyfIdx,locaIdx,hheaIdx,hmtxIdx,tag;
 	sfnt_DirectoryEntry entry = {(sfnt_TableTag)0x3F3F3F3F /* '????' */, 0, 0, 0}; // tag, checksum, offset, length
 		
 	// Recheck source extents before either rebuild path sizes or copies retained tables.
 	if (!ValidateSfntDirectory(sfnt, sfntSize)) return false;
 	const uint32_t maxDirectoryEntries = (MYOFFSETTABLESIZE - OFFSETTABLESIZE)/sizeof(sfnt_DirectoryEntry);
+	const sfnt_OffsetTable *sourceDirectory = (const sfnt_OffsetTable *)sfnt;
+	const uint32_t sourceEntries = SWAPW(sourceDirectory->numOffsets);
 	memset(offsetTable, 0, MYOFFSETTABLESIZE);
 	memcpy((char*)offsetTable,(char*)sfnt,OFFSETTABLESIZE);
-	offsetTable->numOffsets = SWAPW(offsetTable->numOffsets);
-	if (offsetTable->numOffsets > maxDirectoryEntries) return false;
-	memcpy((char*)&offsetTable->table[0],(char*)&sfnt[OFFSETTABLESIZE],offsetTable->numOffsets*sizeof(sfnt_DirectoryEntry));
+	offsetTable->numOffsets = 0;
 
-	for (i = 0; i < offsetTable->numOffsets; i++) {
-		if (offsetTable->table[i].length != 0) {
-			offsetTable->table[i].offset = SWAPL(offsetTable->table[i].offset);
-			offsetTable->table[i].length = SWAPL(offsetTable->table[i].length);
+	// Filter before copying so stripped tables never consume directory capacity.
+	for (j = 0; (uint32_t)j < sourceEntries; j++) {
+		tag = SWAPL(sourceDirectory->table[j].tag);
+		for (i = 0; i < numVariableTables && tag != avail[i].Tag(); i++)
+			;
+		if (i < numVariableTables && strip >= avail[i].Strip()) continue;
+		if (offsetTable->numOffsets >= maxDirectoryEntries) return false;
+		sfnt_DirectoryEntry &retained = offsetTable->table[offsetTable->numOffsets++];
+		retained = sourceDirectory->table[j];
+		if (retained.length != 0) {
+			retained.offset = SWAPL(retained.offset);
+			retained.length = SWAPL(retained.length);
 		} else {
-			offsetTable->table[i].offset = 0;
+			retained.offset = 0;
 		}
-		offsetTable->table[i].tag = SWAPL(offsetTable->table[i].tag);
-		offsetTable->table[i].checkSum = SWAPL(offsetTable->table[i].checkSum);
+		retained.tag = tag;
+		retained.checkSum = SWAPL(retained.checkSum);
 	}
 	
 //	now build a temporary offset table containing the tables to be used in the sfnt to be built
 	memcpy((char*)tmpOffsetTable,(char*)offsetTable, MYOFFSETTABLESIZE);
-	for (i = 0, j2 = tmpOffsetTable->numOffsets; i < numVariableTables; i++) {	
+	for (i = 0; i < numVariableTables; i++) {
+		if (!avail[i].Required() || strip >= avail[i].Strip()) continue;
 		// all tables that we need
 		for (j = 0; j < tmpOffsetTable->numOffsets && tmpOffsetTable->table[j].tag != avail[i].Tag(); j++)
 			;
-		if (avail[i].Required() && j == tmpOffsetTable->numOffsets) { // required but not present
-			if ((uint32_t)j2 >= maxDirectoryEntries) return false;
+		if (j == tmpOffsetTable->numOffsets) { // required but not present
+			if (tmpOffsetTable->numOffsets >= maxDirectoryEntries) return false;
 			entry.tag = avail[i].Tag(); 
-			tmpOffsetTable->table[j2++] = entry; // add
+			tmpOffsetTable->table[tmpOffsetTable->numOffsets++] = entry; // add
 		}
 	}
-	tmpOffsetTable->numOffsets = (short)j2;
-	for (j = 0, j2 = 0; j < tmpOffsetTable->numOffsets; j++) { 
-		// all tables that we have already
-		for (i = 0; i < numVariableTables && tmpOffsetTable->table[j].tag != avail[i].Tag(); i++)
-			;
-		if (i == numVariableTables || strip < avail[i].Strip()) { 
-			// not strippable at all or not high enough stripping priviledges
-			tmpOffsetTable->table[j2++] = tmpOffsetTable->table[j]; // keep
-		}
-	}
-	tmpOffsetTable->numOffsets = (short)j2;
 	
 //	finish temporary offset table
 	tmpOffsetTable->version = 0x00010000;

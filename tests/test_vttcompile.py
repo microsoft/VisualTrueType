@@ -363,7 +363,7 @@ def test_rebuild_directory_capacity(tmp_path, compile_all, missing_sources):
 
 
 @pytest.mark.parametrize("compile_all", [False, True])
-@pytest.mark.parametrize("variant", ["excess-metrics", "excess-loca", "stale-maxima"])
+@pytest.mark.parametrize("variant", ["excess-metrics", "excess-loca", "excess-tsi2", "stale-maxima"])
 def test_intermediate_font_round_trip(tmp_path, compile_all, variant):
     with TTFont(IN_SELAWIK) as original:
         glyph_order = original.getGlyphOrder()
@@ -387,6 +387,18 @@ def test_intermediate_font_round_trip(tmp_path, compile_all, variant):
         contents = data[offset:offset + length]
         entry_size = struct.calcsize(loca_format)
         contents += contents[-entry_size:] * (1101 - length // entry_size)
+    elif variant == "excess-tsi2":
+        # Only TSI2 exceeds the initial allocation; append extra declared
+        # records after the real glyph entries and the five special/stamp
+        # entries (at on-disk positions maxGlyphs..maxGlyphs+GLIT_PAD-1),
+        # which must stay in place for the private-stamp check to pass.
+        entry = table_directory_entry(data, b"TSI2")
+        offset, length = struct.unpack_from(">II", data, entry + 8)
+        contents = data[offset:offset + length]
+        extra_entries = 1100 - len(contents) // 8
+        contents += b"".join(
+            struct.pack(">HHI", 0xF000 + i, 0, 0) for i in range(extra_entries)
+        )
     else:
         maxp = table_directory_entry(data, b"maxp")
         offset = struct.unpack_from(">I", data, maxp + 8)[0]
@@ -408,6 +420,47 @@ def test_intermediate_font_round_trip(tmp_path, compile_all, variant):
     assert len(result["loca"].locations) == len(glyph_order) + 1
     assert result["maxp"].maxPoints == max_points
     assert result["maxp"].maxContours == max_contours
+
+
+@pytest.mark.parametrize("table_count,missing_sources,strip_level", [
+    (61, False, vtt.StripLevel.STRIP_NOTHING),
+    (56, True, vtt.StripLevel.STRIP_NOTHING),
+    (67, False, vtt.StripLevel.STRIP_SOURCE),
+    (62, True, vtt.StripLevel.STRIP_SOURCE),
+])
+def test_rebuild_directory_capacity_after_stripping(tmp_path, table_count, missing_sources, strip_level):
+    source_tags = {"TSI0", "TSI1", "TSI2", "TSI3", "TSI5"}
+    with TTFont(IN_SELAWIK) as font:
+        glyph_order = font.getGlyphOrder()
+        metrics = font["hmtx"].metrics
+        if missing_sources:
+            for tag in source_tags:
+                del font[tag]
+        retained = {}
+        for i in range(table_count - (len(font.keys()) - 1)):
+            tag = "X%03d" % i
+            table = DefaultTable(tag)
+            table.data = ("retained " + tag).encode("ascii")
+            font[tag] = table
+            retained[tag] = table.data
+        expected_tables = set(font.keys()) - {"GlyphOrder"}
+        if strip_level == vtt.StripLevel.STRIP_SOURCE:
+            expected_tables -= source_tags | {"TSIC"}
+        else:
+            expected_tables |= source_tags
+        path = tmp_path / "capacity-round-trip.ttf"
+        font.save(path)
+
+    compiler = vtt.Compiler(path)
+    if strip_level == vtt.StripLevel.STRIP_NOTHING:
+        compiler.compile_all()
+    result = compiler.get_ttfont(strip_level)
+    assert set(result.keys()) - {"GlyphOrder"} == expected_tables
+    assert len(result.reader.tables) == 61
+    assert result.getGlyphOrder() == glyph_order
+    assert result["hmtx"].metrics == metrics
+    for tag, contents in retained.items():
+        assert result.getTableData(tag) == contents
 
 
 def test_missing_glyph_locations(tmp_path):
