@@ -301,11 +301,13 @@ bool Application::CompileCommon(bool legacy, bool variationCompositeGuard, int32
 
 	if (binData != NULL) DisposeP((void**)&binData);
 
-	done = done && errBuf->Length() == 0;
+	// errBuf stays NULL if an earlier step failed before it was allocated;
+	// that failure's message is already in errMsg, so just preserve done==false.
+	done = done && (errBuf == NULL || errBuf->Length() == 0);
 
 	if (!done) {
 
-		if (errBuf->Length() > 0) {
+		if (errBuf != NULL && errBuf->Length() > 0) {
 			std::wstring errStr;
 
 			errBuf->GetText(errStr);
@@ -535,14 +537,16 @@ bool Application::CompileAll(bool quiet, bool legacy, bool variationCompositeGua
 
 	if (binData != NULL) DisposeP((void**)&binData);
 
-	done = done && errBuf->Length() == 0;
+	// errBuf stays NULL if an earlier step failed before it was allocated;
+	// that failure's message is already in errMsg, so just preserve done==false.
+	done = done && (errBuf == NULL || errBuf->Length() == 0);
 
 	if (!done) {
 		// this error is supposed to report the reason that precluded further execution
 		//if (STRLENW(errMsg) > 0)
 		//	ErrorBox(errMsg);
 		// these errors are supposed to report failed compilations (give the user a chance to fix the code)
-		if (errBuf->Length() > 0) {
+		if (errBuf != NULL && errBuf->Length() > 0) {
 			std::wstring errStr;
 			errBuf->GetText(errStr);
 			swprintf(errMsg, errMsgLen, L"Compile Error: " WIDE_STR_FORMAT, errStr.c_str());
